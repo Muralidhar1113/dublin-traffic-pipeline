@@ -1,36 +1,88 @@
 
-name: Dublin Traffic Collector Test
+name: Dublin Traffic Collector
 
 on:
   workflow_dispatch:
+
   schedule:
-   #- cron: '*/15 * * * *'
-   - cron: '7,22,37,52 * * * *'
+    - cron: '7,22,37,52 * * * *'
+
+# Allow the workflow to save the updated database
+permissions:
+  contents: write
+
+# Prevent two collection runs from updating the database simultaneously
+concurrency:
+  group: traffic-database-collector
+  cancel-in-progress: false
 
 jobs:
   collect-traffic:
     runs-on: ubuntu-latest
-    
+
     steps:
+      # Get the latest repository, including the previous database
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
+      # Install Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+      # Install dependencies
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
+      # Verify the existing database
+      - name: Check database
+        run: |
+          if [ -f traffic.db ]; then
+            echo "Previous database found."
+          else
+            echo "No previous database found. A new database will be created."
+          fi
+
+      # Collect new TomTom traffic readings
       - name: Run traffic collector
         env:
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: python traffic_collector.py
 
-      - name: Upload SQLite database
+      # Verify database creation
+      - name: Verify database
+        run: |
+          if [ ! -f traffic.db ]; then
+            echo "ERROR: traffic.db was not created."
+            exit 1
+          fi
+          ls -lh traffic.db
+
+      # Save the updated database in GitHub
+      - name: Commit updated traffic database
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -f traffic.db
+
+          if git diff --cached --quiet; then
+            echo "No database changes to commit."
+          else
+            git commit -m "Update historical traffic database"
+            git push
+          fi
+
+      # Keep a downloadable backup of each run
+      - name: Upload database backup
         uses: actions/upload-artifact@v4
         with:
-          name: traffic-database-test
+          name: traffic-database-${{ github.run_number }}
           path: traffic.db
-          if-no-files-found: warn
+          retention-days: 7
+          if-no-files-found: error
